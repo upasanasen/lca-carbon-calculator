@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -31,6 +31,13 @@ class EmissionFactorSet:
     citation: str = ""
     data_quality: str = "screening"
     notes: str = ""
+    # kg CO2e per declared unit for EN 15978 module D. None means the source
+    # did not declare D. Never fold this into gwp_by_module: D sits outside
+    # the A–C system boundary and must not change the cradle-to-grave total.
+    module_d: Optional[float] = None
+    # "" | "dataSetValidUntil" | "referenceYear" | "valid_until"
+    # referenceYear means valid_until is not an expiry date.
+    validity_basis: str = ""
 
     def factor(self, module: str) -> float:
         return float(self.gwp_by_module.get(module, 0.0) or 0.0)
@@ -55,6 +62,10 @@ class EmissionFactorSet:
             module: float(values.get("gwp_by_module", {}).get(module, 0.0) or 0.0)
             for module in MODULES
         }
+        if "module_d" in values:
+            raw_d = values["module_d"]
+            values["module_d"] = None if raw_d in ("", None) else float(raw_d)
+        values.setdefault("validity_basis", "")
         return cls(**values)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -71,6 +82,10 @@ class LineItem:
     category: str = "Other"
     id: str = field(default_factory=lambda: new_id("line"))
     density_kg_per_m3: Optional[float] = None
+    # Optional ways to turn an area quantity into mass for A4. Mass per area
+    # wins when both are set. Thickness is metres and needs a density.
+    thickness_m: Optional[float] = None
+    mass_per_area_kg_m2: Optional[float] = None
     transport_distance_km: Optional[float] = None
     transport_mode: str = "road"
     wastage_rate: Optional[float] = None
@@ -80,7 +95,14 @@ class LineItem:
     def from_dict(cls, data: Dict[str, Any]) -> "LineItem":
         values = dict(data)
         values["factor"] = EmissionFactorSet.from_dict(values["factor"])
-        for key in ("quantity", "density_kg_per_m3", "transport_distance_km", "wastage_rate"):
+        for key in (
+            "quantity",
+            "density_kg_per_m3",
+            "thickness_m",
+            "mass_per_area_kg_m2",
+            "transport_distance_km",
+            "wastage_rate",
+        ):
             if values.get(key) in ("", None):
                 values[key] = None if key != "quantity" else 0.0
             else:
@@ -102,7 +124,9 @@ class Project:
     location: str = "Unspecified"
     id: str = field(default_factory=lambda: new_id("project"))
     dataset_version: str = "generic-seed-2026-06"
-    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat(timespec="seconds"))
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    )
     default_transport_distance_km: float = 50.0
     annual_energy_kwh: Optional[float] = None
     energy_intensity_kwh_m2yr: Optional[float] = None
@@ -152,11 +176,15 @@ class ResultRow:
     total_gwp: float
     warnings: List[str] = field(default_factory=list)
     excluded: bool = False
+    # Scaled module D (declared quantity × factor). None when D was not declared.
+    # Not included in total_gwp.
+    module_d_gwp: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         values = asdict(self)
         for module in MODULES:
             values[module] = self.module_gwps.get(module, 0.0)
+        values["D_beyond_system_boundary"] = self.module_d_gwp
         return values
 
 
@@ -175,10 +203,16 @@ class ProjectResult:
     data_quality_summary: Dict[str, int]
     warnings: List[str] = field(default_factory=list)
     # Rows included in the totals whose A4 transport could not be calculated
-    # because mass is unknown (area/count items without density). Their A4 is
-    # zero, so the A4 total is understated by an unknown amount.
+    # because mass is unknown. Their A4 is zero, so the A4 total is understated.
     a4_omitted_rows: int = 0
     a4_omitted_materials: List[str] = field(default_factory=list)
+    # Sum of declared module D values. None when no included row declared D.
+    # Not included in embodied_gwp, operational_gwp, or total_gwp.
+    module_d_gwp: Optional[float] = None
+    module_d_declared_rows: int = 0
+    expired_epd_warnings: List[str] = field(default_factory=list)
+    reference_year_notes: List[str] = field(default_factory=list)
+    unreadable_validity_notes: List[str] = field(default_factory=list)
 
     @property
     def included_rows(self) -> int:

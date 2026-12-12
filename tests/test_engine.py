@@ -1,7 +1,8 @@
 import unittest
 
 from lca.engine import calculate_line_item, calculate_project, convert_quantity
-from lca.models import EmissionFactorSet, LineItem, Project, module_dict
+from lca.models import MODULES, EmissionFactorSet, LineItem, Project, module_dict
+from lca.reporting import module_d_statement
 
 
 def factor(**values):
@@ -61,6 +62,49 @@ class EngineTests(unittest.TestCase):
         self.assertAlmostEqual(result.module_totals["B6"], 30000)
         self.assertAlmostEqual(result.total_gwp, 30000)
         self.assertAlmostEqual(result.intensity_kgco2e_m2, 300)
+
+    def test_module_d_is_outside_the_prd_total(self):
+        project = Project(name="Worked example", default_transport_distance_km=50)
+        item = LineItem(
+            material_name="Test material",
+            quantity=100000,
+            unit="kg",
+            transport_distance_km=50,
+            transport_mode="road",
+            wastage_rate=0.05,
+            factor=factor(A1A3=0.12, C1=0.02),
+        )
+        item.factor.module_d = -0.05
+        project.line_items = [item]
+
+        row = calculate_line_item(item, project)
+        result = calculate_project(project)
+
+        self.assertAlmostEqual(row.total_gwp, 15100)
+        self.assertAlmostEqual(row.module_d_gwp, -5000)
+        self.assertAlmostEqual(result.total_gwp, 15100)
+        self.assertAlmostEqual(result.embodied_gwp, 15100)
+        self.assertAlmostEqual(result.module_d_gwp, -5000)
+        self.assertEqual(result.module_d_declared_rows, 1)
+        self.assertNotIn("D", result.module_totals)
+        self.assertNotIn("D", MODULES)
+        self.assertAlmostEqual(result.total_gwp, sum(result.module_totals.values()))
+        text = module_d_statement(result)
+        self.assertIn("beyond the system boundary", text)
+        self.assertIn("not included", text)
+        self.assertIn("-5,000.0", text)
+        self.assertIn("15,100.0", text)
+
+    def test_area_to_mass_conversion(self):
+        converted, warnings = convert_quantity(
+            10, "m2", "kg", thickness_m=0.02, density_kg_per_m3=2500
+        )
+        self.assertEqual(warnings, [])
+        self.assertAlmostEqual(converted, 500)
+
+        missing, missing_warnings = convert_quantity(10, "m2", "kg", density_kg_per_m3=2500)
+        self.assertIsNone(missing)
+        self.assertIn("Mass per area", missing_warnings[0])
 
 
 if __name__ == "__main__":

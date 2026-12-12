@@ -63,7 +63,7 @@ This section is build context, not requirements. It defines the vocabulary the r
 
 **A1–A3** are almost always reported together (the "cradle-to-gate" product stage) because EPDs declare them as a bundle.
 
-**Modules in scope for this product (bolded above): A1–A3, A4, A5, B6, C1–C4.** Modules B1–B5, B7, and D are out of MVP scope (see Non-Goals).
+**Modules in the whole-life total (bolded above): A1–A3, A4, A5, B6, C1–C4.** Module D is shown separately and is not part of that total. Modules B1–B5 and B7 are out of scope (see Non-Goals).
 
 ---
 
@@ -80,7 +80,7 @@ This section is build context, not requirements. It defines the vocabulary the r
 ## 5. Non-goals
 
 1. **Not a certified/compliance LCA tool (v1).** Output is a screening estimate for decision support, not a verified EN 15978 assessment for green-building certification (e.g. LEED, BREEAM) or regulatory filing. *Why: verification and audited datasets are a large separate effort; early-design screening delivers most of the value first.*
-2. **No modules B1–B5, B7, or D in v1.** Maintenance, replacement, refurbishment, operational water, and end-of-life recovery credits are excluded. *Why: they require service-life and scenario data rarely available at concept stage; A/B6/C capture the largest share of whole-life carbon for most buildings.*
+2. **No modules B1–B5 or B7 in v1.** Maintenance, replacement, refurbishment and operational water are excluded. Module D is reported as a separate "beyond the system boundary" line and is never added into the A–C or whole-life total. *Why: B1–B5 and B7 require service-life and scenario data rarely available at concept stage. Designers still ask for D, and EN 15978 reports it alongside the result rather than inside it.*
 3. **No BIM/IFC import in v1.** Input is manual or CSV upload, not a parsed Revit/IFC model. *Why: robust BIM parsing is its own engineering track; the early-design user often has no model yet.*
 4. **Not a cost estimator.** Carbon only, no $ / embodied-cost coupling. *Why: keeps the data model and scope focused.*
 5. **No multi-user accounts / collaboration in v1.** Single-session, single-user. *Why: avoids backend/auth complexity until the calculation core is proven.*
@@ -140,7 +140,7 @@ Prioritised **P0 (must-have / MVP)**, **P1 (fast follow)**, **P2 (future, design
 **P0**
 - Create / edit / delete a project with: name, building type, gross floor area (m²), study period (years, default 60), location (country/region for energy grid + transport defaults).
 - Add elements grouped by a standard element taxonomy (substructure, superstructure/frame, envelope, internal finishes, services — a simplified Uniclass/RICS-style grouping).
-- Add line items: material, quantity, unit (kg / m³ / m² / each), optional density (to convert volume↔mass), optional transport distance (A4), optional wastage factor (A5).
+- Add line items: material, quantity, unit (kg / m³ / m² / each), optional density (to convert volume↔mass), optional thickness (m) and/or mass per area (kg/m²) so an m² quantity has a mass for A4, optional transport distance (A4), optional wastage factor (A5).
 - Duplicate a project to create design options for comparison.
 
 *Acceptance criteria*
@@ -176,6 +176,8 @@ Prioritised **P0 (must-have / MVP)**, **P1 (fast follow)**, **P2 (future, design
 
 **P2**
 - Background refresh of cached EPDs on validity expiry; alert on expired EPDs.
+
+The inventory and results views now warn when an attached EPD's `valid_until` is before today, and show a milder note when that field fell back to the reference year. Expired rows are still included in the totals. Automatic refresh of cached EPDs is not implemented.
 
 ### 8.3 Calculation engine
 
@@ -253,7 +255,7 @@ MVP models wastage (material-specific default rate, editable). Site-process ener
 ```
 GWP_B6 = annual_energy_use (kWh/yr) × grid_emission_factor (kgCO2e/kWh) × study_period_years
 ```
-`annual_energy_use` is entered directly or estimated from floor area × an editable energy-intensity (kWh/m²/yr). `grid_emission_factor` defaults by location and is editable. **Grid factors fall over time and vary by country — these defaults must be sourced from an official dataset and dated (flagged; do not hard-code unsourced values).**
+`annual_energy_use` is entered directly or estimated from floor area × an editable energy-intensity (kWh/m²/yr). `grid_emission_factor` stays 0 until the user types a sourced value or explicitly applies one of the dated official presets (UK DESNZ 2026, Germany UBA Climate Change 16/2026, US EPA eGRID2023). Presets are never selected from the project location. **Grid factors fall over time and vary by country — only dated official figures, with the publication cited, may be offered.**
 
 ### C1–C4 — End of life
 ```
@@ -269,6 +271,8 @@ total_GWP       = embodied_GWP + operational_GWP
 intensity       = total_GWP / gross_floor_area      # kgCO2e/m²
 ```
 
+Module D, when an EPD declares it, is scaled by the declared quantity and summed on its own line. It is not included in `embodied_GWP`, `operational_GWP`, or `total_GWP`.
+
 ### Worked example (illustrative factors — NOT real data)
 > The numbers below are placeholders to validate the math, not sourced emission factors. Replace with EPD/database values before any real use.
 
@@ -280,6 +284,8 @@ intensity       = total_GWP / gross_floor_area      # kgCO2e/m²
 
 Each step must be covered by a unit test using these documented inputs.
 
+The in-app **Load worked example** action is a different object: a small multi-element office (concrete frame, plus a CLT option B) that uses the bundled generic seeds. Its total is not 15,100 kg CO₂e, and its B6 factor stays 0 until the user applies a preset.
+
 ---
 
 ## 11. EPD data source integration
@@ -289,6 +295,9 @@ The "comprehensive" data strategy is to read emission factors from external, thi
 > **Verify before building:** API endpoints, authentication, and access terms below were confirmed from public documentation as of mid-2025 and are changing (notably EC3's "2.0" modernization of its API program). Re-check the live developer docs and terms of use before integrating, and confirm attribution requirements.
 
 ### 11.1 EC3 / openEPD (Building Transparency)
+
+Implemented as an **optional** adapter (`lca/factors/ec3.py`). The key is read from `EC3_API_KEY` or `OPENEPD_API_TOKEN` in the environment or in Streamlit secrets. With no key the adapter makes no request, and the generic seeds and ÖKOBAUDAT remain the fallback. The client follows the public openEPD shape checked in December 2026: `Authorization: Bearer`, `GET /v2/epds/search` (`payload` + `meta.paging.total_count`), and `GET /epds/{id}` returning the EPD object. A4/A5/B6 are not imported. Module D is stored separately. This was not exercised against the live API in the repo (that needs the owner's key).
+
 - **What:** the largest open-access database of digital, third-party-verified EPDs; GWP reported in kg CO₂e.
 - **Access model:** requires an EC3 account and an API key (created in EC3 Key Management). **Free** API access for individuals affiliated with a verified organization/institution; **paid** tier required for production use. Building Transparency asks to be notified before integrating EC3 data, and **attribution to Building Transparency/EC3 is required**.
 - **Endpoints (verify):** openEPD API base `https://openepd.buildingtransparency.org/api`; an EC3 materials endpoint historically at `https://etl-api.cqd.io/api/materials`. Querying uses an "Open Material Filter" (OMF) query language; responses can be filtered to return fields such as `gwp`.
@@ -314,8 +323,8 @@ Core entities (suitable for in-memory + JSON persistence in v1; portable to a re
 
 - **Project** — `id, name, building_type, gross_floor_area_m2, study_period_years, location, dataset_version, created_at, options[]`
 - **Element** — `id, project_id, category (substructure/frame/envelope/finishes/services), name`
-- **LineItem** — `id, element_id, material_name, quantity, unit, density?, transport_distance_km?, transport_mode?, wastage_rate?, factor_source_type (epd|generic|override), factor_record_id?, override_factors?, notes`
-- **EmissionFactorSet** — `record_id, source (ec3|okobaudat|generic), declared_unit, gwp_by_module {A1A3, A4?, A5?, C1, C2, C3, C4}, geography, valid_until, citation`
+- **LineItem** — `id, element_id, material_name, quantity, unit, density?, thickness_m?, mass_per_area_kg_m2?, transport_distance_km?, transport_mode?, wastage_rate?, factor_source_type (epd|generic|override), factor_record_id?, override_factors?, notes`
+- **EmissionFactorSet** — `record_id, source (ec3|okobaudat|generic), declared_unit, gwp_by_module {A1A3, A4?, A5?, C1, C2, C3, C4}, module_d? (not part of the A–C total), geography, valid_until, validity_basis, citation`
 - **ResultRow** — derived: `line_item_id, module_gwps{}, item_total`
 - **ProjectResult** — derived: `embodied_gwp, operational_gwp, total_gwp, intensity_per_m2, breakdown_by_module, breakdown_by_element, data_quality_summary (epd vs generic counts)`
 
@@ -435,7 +444,7 @@ UX principles: never hide provenance; generic/estimated values visually distinct
 ## 18. Open questions
 
 - **[Data/Legal]** What are EC3's current production API terms and rate limits under the 2.0 program, and do attribution/notification requirements allow a public portfolio deployment? *(blocking for EC3 integration; non-blocking overall — Ökobaudat can ship first)*
-- **[Data]** Which official source and vintage should supply default grid-electricity emission factors per region? *(blocking for B6 defaults)*
+- **[Data]** Which further official grid-electricity factors should be added beside the dated UK DESNZ, Germany UBA, and US EPA eGRID presets? B6 still starts at 0; a preset is applied only when the user picks it. *(non-blocking)*
 - **[Methodology]** For materials whose EPD reports end-of-life as a single combined C value, how should it be displayed — combined C, or apportioned to C1–C4? *(non-blocking; default to combined + note)*
 - **[Methodology]** Default study period — 60 years assumed; confirm against the convention the target users expect. *(non-blocking)*
 - **[Product]** Which element taxonomy (RICS / Uniclass / simplified custom) best fits the early-design user without overwhelming them? *(non-blocking; start simplified)*
@@ -472,7 +481,7 @@ CSV BoQ upload, templates, sensitivity view, project save/load.
 - **Cradle-to-gate** — A1–A3 only. **Cradle-to-grave** — A–C (and optionally D).
 
 ### B. Module coverage summary
-In scope (v1): **A1–A3, A4, A5, B6, C1–C4.** Out of scope (v1): B1–B5, B7, D.
+In the whole-life total (v1): **A1–A3, A4, A5, B6, C1–C4.** Module D is reported separately and is not in that total. Out of scope (v1): B1–B5, B7.
 
 ### C. References (verify against live/licensed sources)
 - EN 15978:2011 — *Sustainability of construction works — Assessment of environmental performance of buildings — Calculation method* (CEN; paywalled).

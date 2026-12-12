@@ -31,9 +31,17 @@ def mass_item(name="Rebar"):
                     transport_distance_km=50, factor=factor(A1A3=1.5))
 
 
-def area_item(name="Glazing", density=None):
-    return LineItem(material_name=name, quantity=200, unit="m2", density_kg_per_m3=density,
-                    transport_distance_km=50, factor=factor(declared_unit="m2", A1A3=30.0))
+def area_item(name="Glazing", density=None, thickness=None, mass_per_area=None, declared_unit="m2"):
+    return LineItem(
+        material_name=name,
+        quantity=200,
+        unit="m2",
+        density_kg_per_m3=density,
+        thickness_m=thickness,
+        mass_per_area_kg_m2=mass_per_area,
+        transport_distance_km=50,
+        factor=factor(declared_unit=declared_unit, A1A3=30.0),
+    )
 
 
 class A4CoverageTests(unittest.TestCase):
@@ -85,12 +93,57 @@ class A4CoverageTests(unittest.TestCase):
         self.assertIn("…", a4_lines[0], "long lists should be truncated in the message")
         self.assertEqual(len(result.a4_omitted_materials), 8, "the full list stays on the result")
 
-    def test_density_restores_a4_for_an_area_item(self):
-        with_density = area_item(density=2500)  # a m2 item still has no thickness -> no mass
+    def test_density_alone_does_not_give_an_area_item_a_mass(self):
+        with_density = area_item(density=2500)
         result = calculate_project(Project(name="p", line_items=[with_density]))
-        # Density alone cannot turn an area into a mass; this documents the current
-        # behaviour so a future thickness field is a deliberate change, not a surprise.
+        # Density is kg/m³. Without a thickness it still cannot turn m² into mass.
         self.assertEqual(result.a4_omitted_rows, 1)
+        self.assertIsNone(result.rows[0].mass_kg)
+        self.assertEqual(result.module_totals["A4"], 0.0)
+
+    def test_thickness_and_density_include_an_area_item_in_a4(self):
+        # 200 m² × 0.01 m × 2500 kg/m³ = 5000 kg = 5 t; 5 × 50 km × 0.1 = 25 kg CO2e.
+        item = area_item(density=2500, thickness=0.01)
+        result = calculate_project(Project(name="p", line_items=[item]))
+        self.assertEqual(result.a4_omitted_rows, 0)
+        self.assertAlmostEqual(result.rows[0].mass_kg, 5000)
+        self.assertAlmostEqual(result.module_totals["A4"], 25)
+        self.assertAlmostEqual(result.module_totals["A1A3"], 200 * 30.0)
+
+    def test_thickness_without_density_still_omits_a4(self):
+        result = calculate_project(Project(name="p", line_items=[area_item(thickness=0.01)]))
+        self.assertFalse(result.rows[0].excluded)
+        self.assertEqual(result.a4_omitted_rows, 1)
+        self.assertEqual(result.module_totals["A4"], 0.0)
+
+    def test_mass_per_area_includes_an_area_item_in_a4(self):
+        # 200 m² × 20 kg/m² = 4000 kg = 4 t; 4 × 50 km × 0.1 = 20 kg CO2e.
+        result = calculate_project(Project(name="p", line_items=[area_item(mass_per_area=20)]))
+        self.assertEqual(result.a4_omitted_rows, 0)
+        self.assertAlmostEqual(result.rows[0].mass_kg, 4000)
+        self.assertAlmostEqual(result.module_totals["A4"], 20)
+
+    def test_mass_per_area_wins_over_thickness_and_density(self):
+        item = area_item(density=2500, thickness=0.01, mass_per_area=20)
+        result = calculate_project(Project(name="p", line_items=[item]))
+        self.assertAlmostEqual(result.rows[0].mass_kg, 4000)
+        self.assertAlmostEqual(result.module_totals["A4"], 20)
+        self.assertTrue(any("Mass per area was used" in warning for warning in result.rows[0].warnings))
+
+    def test_area_quantity_against_a_mass_factor_without_mass_data_is_excluded(self):
+        item = area_item(declared_unit="kg")
+        result = calculate_project(Project(name="p", line_items=[item]))
+        self.assertTrue(result.rows[0].excluded)
+        self.assertEqual(result.a4_omitted_rows, 0)
+
+    def test_mass_per_area_converts_an_area_quantity_onto_a_per_kg_factor(self):
+        item = area_item(declared_unit="kg", mass_per_area=20)
+        result = calculate_project(Project(name="p", line_items=[item]))
+        self.assertFalse(result.rows[0].excluded)
+        self.assertAlmostEqual(result.rows[0].declared_quantity, 4000)
+        self.assertAlmostEqual(result.rows[0].mass_kg, 4000)
+        self.assertAlmostEqual(result.module_totals["A1A3"], 4000 * 30.0)
+        self.assertAlmostEqual(result.module_totals["A4"], 20)
 
 
 if __name__ == "__main__":

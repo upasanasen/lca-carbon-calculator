@@ -1,5 +1,7 @@
 # Streamlit theme + server config. Safe to commit (no secrets here).
-# API keys, if ever added (e.g. EC3), go in .streamlit/secrets.toml, which is gitignored.
+# Optional EC3/openEPD key, in .streamlit/secrets.toml (gitignored), not here:
+#   EC3_API_KEY = "..."
+# The app runs with no key. Generic seeds and ÖKOBAUDAT stay available.
 
 [theme]
 base = "light"

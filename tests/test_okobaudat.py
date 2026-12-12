@@ -72,11 +72,14 @@ class OkobaudatParserTests(unittest.TestCase):
         self.assertAlmostEqual(fs.gwp_by_module["C1"], 0.0)
 
     def test_engine_modules_excluded_from_epd(self):
-        """A4/A5/B6 and D must NOT be imported from the EPD (engine derives them)."""
+        """A4/A5/B6 stay out of the factor. D is kept, but not inside gwp_by_module."""
         fs = parse_process(FIXTURE, record_id="uuid-123")
         self.assertAlmostEqual(fs.gwp_by_module["A4"], 0.0)  # fixture had A4=9, must be ignored
         self.assertAlmostEqual(fs.gwp_by_module["A5"], 0.0)
         self.assertAlmostEqual(fs.gwp_by_module["B6"], 0.0)
+        self.assertAlmostEqual(fs.module_d, -20.0)
+        self.assertNotIn("D", fs.gwp_by_module)
+        self.assertAlmostEqual(sum(fs.gwp_by_module.values()), 315.0)
 
     def test_density_hint_from_mass_when_volume_declared(self):
         fs = parse_process(FIXTURE, record_id="uuid-123")
@@ -120,6 +123,7 @@ class ValidityDateTests(unittest.TestCase):
         self.assertEqual(fs.valid_until, "2028")
         self.assertNotEqual(fs.valid_until, "2023")
         self.assertNotIn("reference year instead", fs.notes)
+        self.assertEqual(fs.validity_basis, "dataSetValidUntil")
 
     def test_falls_back_to_reference_year_and_says_so(self):
         import copy
@@ -128,6 +132,7 @@ class ValidityDateTests(unittest.TestCase):
         fs = parse_process(fixture, record_id="abc")
         self.assertEqual(fs.valid_until, "2023")
         self.assertIn("reference year instead", fs.notes)
+        self.assertEqual(fs.validity_basis, "referenceYear")
 
     def test_missing_time_block_leaves_valid_until_empty(self):
         import copy
@@ -135,6 +140,7 @@ class ValidityDateTests(unittest.TestCase):
         fixture["processInformation"]["time"] = {}
         fs = parse_process(fixture, record_id="abc")
         self.assertEqual(fs.valid_until, "")
+        self.assertEqual(fs.validity_basis, "")
 
     def test_search_candidates_carry_validity_from_the_listing(self):
         from lca.factors.okobaudat import OkobaudatAdapter
