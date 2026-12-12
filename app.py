@@ -1,19 +1,25 @@
 from __future__ import annotations
 
-import io
+import html as html_lib
 from copy import deepcopy
-from typing import Dict, List
+from typing import List
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
 from lca.engine import TRANSPORT_FACTORS_KGCO2E_PER_TONNE_KM, calculate_project
+from lca.examples import worked_example_projects
+from lca.factors.ec3 import Ec3Adapter, Ec3NotConfigured, Ec3RequestError, resolve_ec3_api_key
 from lca.factors.generic import GenericFactorAdapter
 from lca.factors.okobaudat import OkobaudatAdapter
 from lca.factors.openlca import OpenLCAIPCClient, discover_openlca, ipc_command
-from lca.models import MODULES, EmissionFactorSet, LineItem, Project, module_dict, new_id
+from lca.grid_factors import NO_PRESET_LABEL, GRID_PRESETS, apply_grid_preset, preset_by_label
+from lca.inventory import frame_to_line_items, line_items_to_frame
+from lca.models import MODULES, LineItem, Project, new_id
 from lca.persistence import list_project_files, load_project, save_project
+from lca.reporting import module_d_statement
+from lca.validity import assess_line_items
 
 
 st.set_page_config(page_title="LCA Carbon Calculator", layout="wide")
@@ -87,88 +93,6 @@ def set_current_project(project: Project) -> None:
     st.session_state.projects[project.name] = project
 
 
-def line_items_to_frame(items: List[LineItem]) -> pd.DataFrame:
-    rows: List[Dict[str, object]] = []
-    for item in items:
-        row = {
-            "id": item.id,
-            "element_name": item.element_name,
-            "category": item.category,
-            "material_name": item.material_name,
-            "quantity": item.quantity,
-            "unit": item.unit,
-            "declared_unit": item.factor.declared_unit,
-            "density_kg_per_m3": item.density_kg_per_m3,
-            "transport_distance_km": item.transport_distance_km,
-            "transport_mode": item.transport_mode,
-            "wastage_rate": item.wastage_rate,
-            "source_type": item.factor.source_type,
-            "source": item.factor.source,
-            "A1A3": item.factor.factor("A1A3"),
-            "C1": item.factor.factor("C1"),
-            "C2": item.factor.factor("C2"),
-            "C3": item.factor.factor("C3"),
-            "C4": item.factor.factor("C4"),
-            "citation": item.factor.citation,
-            "notes": item.notes,
-        }
-        rows.append(row)
-    return pd.DataFrame(rows)
-
-
-def frame_to_line_items(frame: pd.DataFrame) -> List[LineItem]:
-    items: List[LineItem] = []
-    for _, row in frame.fillna("").iterrows():
-        material = str(row.get("material_name", "")).strip()
-        if not material:
-            continue
-        factors = module_dict()
-        for module in ("A1A3", "C1", "C2", "C3", "C4"):
-            factors[module] = as_float(row.get(module, 0.0))
-        factor = EmissionFactorSet(
-            record_id=str(row.get("id", "")) or new_id("factor"),
-            material_name=material,
-            source=str(row.get("source", "")) or "manual",
-            source_type=str(row.get("source_type", "")) or "override",
-            declared_unit=str(row.get("declared_unit", "")) or str(row.get("unit", "kg")),
-            gwp_by_module=factors,
-            citation=str(row.get("citation", "")),
-            data_quality=str(row.get("source_type", "")) or "manual",
-        )
-        items.append(
-            LineItem(
-                id=str(row.get("id", "")) or new_id("line"),
-                element_name=str(row.get("element_name", "")) or "Unassigned",
-                category=str(row.get("category", "")) or "Other",
-                material_name=material,
-                quantity=as_float(row.get("quantity", 0.0)),
-                unit=str(row.get("unit", "")) or "kg",
-                density_kg_per_m3=as_optional_float(row.get("density_kg_per_m3")),
-                transport_distance_km=as_optional_float(row.get("transport_distance_km")),
-                transport_mode=str(row.get("transport_mode", "")) or "road",
-                wastage_rate=as_optional_float(row.get("wastage_rate")),
-                factor=factor,
-                notes=str(row.get("notes", "")),
-            )
-        )
-    return items
-
-
-def as_float(value: object, default: float = 0.0) -> float:
-    try:
-        if value == "":
-            return default
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def as_optional_float(value: object):
-    if value in ("", None):
-        return None
-    return as_float(value)
-
-
 def result_to_csv(result) -> bytes:
     frame = pd.DataFrame(result.rows_as_dicts())
     columns = [
@@ -183,9 +107,13 @@ def result_to_csv(result) -> bytes:
         "source_type",
         "source",
         "citation",
-    ] + list(MODULES) + ["total_gwp", "warnings", "excluded"]
+    ] + list(MODULES) + ["D_beyond_system_boundary", "total_gwp", "warnings", "excluded"]
     available = [column for column in columns if column in frame.columns]
     return frame[available].to_csv(index=False).encode("utf-8")
+
+
+def _html_items(messages: List[str]) -> str:
+    return "".join(f"<li>{html_lib.escape(message)}</li>" for message in messages)
 
 
 def result_to_html(project: Project, result) -> bytes:
@@ -194,16 +122,28 @@ def result_to_html(project: Project, result) -> bytes:
         a4_note = (
             f"<p><strong>A4 coverage:</strong> transport omitted for {result.a4_omitted_rows} of "
             f"{result.included_rows} included rows (mass unknown): "
-            f"{', '.join(result.a4_omitted_materials)}. The A4 total is understated.</p>"
+            f"{html_lib.escape(', '.join(result.a4_omitted_materials))}. The A4 total is understated.</p>"
+        )
+    expired = ""
+    if result.expired_epd_warnings:
+        expired = f"<h2>Expired EPDs</h2><ul>{_html_items(result.expired_epd_warnings)}</ul>"
+    reference_year = ""
+    if result.reference_year_notes:
+        reference_year = (
+            "<h2>Validity notes</h2><ul>" + _html_items(result.reference_year_notes) + "</ul>"
         )
     rows = "".join(
-        f"<tr><td>{module}</td><td>{value:,.1f}</td></tr>"
+        f"<tr><td>{html_lib.escape(module)}</td><td>{value:,.1f}</td></tr>"
         for module, value in result.module_totals.items()
+    )
+    beyond = (
+        "<h2>Beyond the system boundary</h2>"
+        f"<p>{html_lib.escape(module_d_statement(result))}</p>"
     )
     html = f"""
     <html>
       <head>
-        <title>{project.name} LCA Summary</title>
+        <title>{html_lib.escape(project.name)} LCA Summary</title>
         <style>
           body {{ font-family: Arial, sans-serif; margin: 2rem; color: #1f2933; }}
           table {{ border-collapse: collapse; width: 100%; margin-top: 1rem; }}
@@ -213,12 +153,15 @@ def result_to_html(project: Project, result) -> bytes:
         </style>
       </head>
       <body>
-        <h1>{project.name}</h1>
-        <p class="muted">Screening LCA summary aligned to EN 15978 module structure.</p>
+        <h1>{html_lib.escape(project.name)}</h1>
+        <p class="muted">Screening LCA summary aligned to EN 15978 module structure. The total is A–C plus B6.</p>
         <p><strong>Total:</strong> {result.total_gwp:,.1f} kg CO2e</p>
         <p><strong>Intensity:</strong> {result.intensity_kgco2e_m2:,.1f} kg CO2e/m2</p>
+        {expired}
+        {reference_year}
         <h2>Module Totals</h2>
         <table><tr><th>Module</th><th>kg CO2e</th></tr>{rows}</table>
+        {beyond}
         <h2>Data Quality</h2>
         <p>{result.data_quality_summary}</p>
         {a4_note}
@@ -229,15 +172,24 @@ def result_to_html(project: Project, result) -> bytes:
     return html.encode("utf-8")
 
 
+def _stage_grid_widgets(project: Project) -> None:
+    """Push a project's grid factor into the Setup widgets before they are drawn."""
+    st.session_state["grid_factor_input"] = float(project.grid_emission_factor_kgco2e_kwh or 0.0)
+    st.session_state["grid_factor_source_input"] = project.grid_factor_source
+
+
 def sidebar() -> None:
     st.sidebar.title("Project Options")
     names = list(st.session_state.projects.keys())
+    previous = st.session_state.current_project_name
     selected = st.sidebar.selectbox(
         "Current option",
         names,
-        index=names.index(st.session_state.current_project_name),
+        index=names.index(st.session_state.current_project_name) if previous in names else 0,
     )
     st.session_state.current_project_name = selected
+    if selected != previous and selected in st.session_state.projects:
+        _stage_grid_widgets(st.session_state.projects[selected])
 
     if st.sidebar.button("Duplicate option"):
         source = current_project()
@@ -250,6 +202,17 @@ def sidebar() -> None:
         st.session_state.current_project_name = copy.name
         st.rerun()
 
+    if st.sidebar.button("Load worked example", key="load_worked_example"):
+        loaded = worked_example_projects()
+        st.session_state.projects = loaded
+        st.session_state.current_project_name = next(iter(loaded))
+        _stage_grid_widgets(loaded[st.session_state.current_project_name])
+        st.rerun()
+    st.sidebar.caption(
+        "Loads a small office (concrete frame and a CLT alternative) on indicative generic seeds. "
+        "Replaces the options open in this session. B6 stays 0 until you apply a grid preset."
+    )
+
     project_files = list_project_files()
     if project_files:
         labels = [path.name for path in project_files]
@@ -259,10 +222,15 @@ def sidebar() -> None:
             loaded = load_project(path)
             st.session_state.projects[loaded.name] = loaded
             st.session_state.current_project_name = loaded.name
+            _stage_grid_widgets(loaded)
             st.rerun()
 
 
 def render_setup(project: Project) -> Project:
+    pending_preset = st.session_state.pop("pending_grid_preset", None)
+    if pending_preset:
+        apply_grid_preset(project, pending_preset)
+        _stage_grid_widgets(project)
     st.subheader("Project setup")
     col1, col2, col3 = st.columns(3)
     with col1:
@@ -300,20 +268,58 @@ def render_setup(project: Project) -> Project:
         )
         if project.annual_energy_kwh == 0:
             project.annual_energy_kwh = None
+        grid_kwargs = {}
+        if "grid_factor_input" not in st.session_state:
+            grid_kwargs["value"] = float(project.grid_emission_factor_kgco2e_kwh or 0.0)
         project.grid_emission_factor_kgco2e_kwh = st.number_input(
             "Grid factor (kgCO2e/kWh)",
             min_value=0.0,
-            value=float(project.grid_emission_factor_kgco2e_kwh or 0.0),
-            step=0.01,
-            format="%.4f",
+            step=0.000001,
+            format="%.6f",
+            key="grid_factor_input",
+            **grid_kwargs,
         )
-        project.grid_factor_source = st.text_input("Grid factor source", project.grid_factor_source)
+        source_kwargs = {}
+        if "grid_factor_source_input" not in st.session_state:
+            source_kwargs["value"] = project.grid_factor_source
+        project.grid_factor_source = st.text_input(
+            "Grid factor source",
+            key="grid_factor_source_input",
+            **source_kwargs,
+        )
+    st.markdown("**Grid factor presets**")
+    st.caption(
+        "Official, dated electricity factors. Nothing is applied until you press the button. "
+        "B6 stays 0 until a factor is entered or a preset is applied. These are not defaults."
+    )
+    labels = [NO_PRESET_LABEL] + [preset.label for preset in GRID_PRESETS]
+    choice = st.selectbox("Preset", labels, index=0, key="grid_preset_choice")
+    if choice != NO_PRESET_LABEL:
+        preset = preset_by_label(choice)
+        st.caption(preset.citation)
+        if st.button("Apply selected grid preset", key="apply_grid_preset"):
+            st.session_state["pending_grid_preset"] = preset.preset_id
+            st.rerun()
     return project
+
+
+def render_validity_notices(project: Project) -> None:
+    findings = assess_line_items(project.line_items)
+    for message in findings.expired:
+        st.error(message)
+    for message in findings.reference_year_notes:
+        st.caption(message)
+    for message in findings.unreadable_notes:
+        st.caption(message)
 
 
 def render_inventory(project: Project) -> Project:
     st.subheader("Inventory")
-    st.caption("Use generic seed factors to start, or type user-supplied factors directly in the table.")
+    st.caption(
+        "Use generic seed factors to start, search an EPD source, or type factors in the table. "
+        "For an m² row, set thickness (m) and density, or kg/m², so A4 transport has a mass."
+    )
+    render_validity_notices(project)
 
     adapter = generic_adapter()
     with st.expander("Add from bundled generic factors", expanded=True):
@@ -421,6 +427,92 @@ def render_inventory(project: Project) -> Project:
                 except Exception as exc:
                     st.error(f"Could not load EPD dataset: {exc}")
 
+    with st.expander("Add from EC3 / openEPD (optional)", expanded=False):
+        ec3_key = resolve_ec3_api_key()
+        if not ec3_key:
+            st.info(
+                "EC3 is an optional source and no API key is configured. "
+                "Set EC3_API_KEY (or OPENEPD_API_TOKEN) in the environment or in "
+                ".streamlit/secrets.toml. Generic seed factors and ÖKOBAUDAT still work; "
+                "this source is not required for a result."
+            )
+        else:
+            st.caption(
+                "Searches Building Transparency's openEPD API. Attribute results to "
+                "Building Transparency / EC3. A4, A5 and B6 are not imported. "
+                "Module D is kept outside the A–C total. The key is not stored on the project."
+            )
+            ec3 = Ec3Adapter(api_key=ec3_key)
+            col_eq, col_en = st.columns([3, 1])
+            with col_eq:
+                ec3_query = st.text_input("Search EC3 materials", "concrete", key="ec3_query")
+            with col_en:
+                ec3_n = st.number_input("Max results", min_value=1, max_value=50, value=10, step=5, key="ec3_n")
+            if st.button("Search EC3"):
+                try:
+                    with st.spinner("Querying EC3 / openEPD…"):
+                        found = ec3.search(ec3_query, limit=int(ec3_n))
+                    st.session_state["ec3_candidates"] = [c.__dict__ for c in found]
+                    st.session_state["ec3_total"] = ec3.total_count
+                except Ec3NotConfigured as exc:
+                    st.session_state["ec3_candidates"] = []
+                    st.info(str(exc))
+                except Ec3RequestError as exc:
+                    st.session_state["ec3_candidates"] = []
+                    st.error(str(exc))
+                except Exception as exc:
+                    st.session_state["ec3_candidates"] = []
+                    st.error(f"EC3 request failed: {exc}. Generic and ÖKOBAUDAT factors still work.")
+            ec3_candidates = st.session_state.get("ec3_candidates", [])
+            if ec3_candidates:
+                st.caption(
+                    f"{st.session_state.get('ec3_total', len(ec3_candidates))} total matches; "
+                    f"showing {len(ec3_candidates)}."
+                )
+                ec3_labels = [
+                    f"{c['material_name'][:70]} | {c['declared_unit']} | A1–A3 {c['preview_gwp_a1a3']:.3g}"
+                    + (f" | valid until {c['valid_until']}" if c.get("valid_until") else "")
+                    for c in ec3_candidates
+                ]
+                ec3_chosen = st.selectbox("EC3 record", ec3_labels, key="ec3_choice")
+                ec3_c = ec3_candidates[ec3_labels.index(ec3_chosen)]
+                e1, e2, e3 = st.columns(3)
+                with e1:
+                    ec3_element = st.text_input("Element name", "Frame", key="ec3_el")
+                with e2:
+                    ec3_category = st.selectbox("Category", ELEMENT_CATEGORIES, key="ec3_cat")
+                with e3:
+                    ec3_qty = st.number_input("Quantity", min_value=0.0, value=10.0, step=1.0, key="ec3_qty")
+                if st.button("Add EC3 material"):
+                    try:
+                        with st.spinner("Loading openEPD dataset…"):
+                            factor = ec3.get(ec3_c["record_id"])
+                        project.line_items.append(
+                            LineItem(
+                                element_name=ec3_element,
+                                category=ec3_category,
+                                material_name=factor.material_name,
+                                quantity=ec3_qty,
+                                unit=factor.declared_unit,
+                                density_kg_per_m3=factor.__dict__.get("density_kg_per_m3_hint"),
+                                mass_per_area_kg_m2=factor.__dict__.get("mass_per_area_kg_m2_hint"),
+                                transport_distance_km=project.default_transport_distance_km,
+                                transport_mode="road",
+                                wastage_rate=0.0,
+                                factor=factor,
+                                notes="EC3 / openEPD. Module D, if declared, is reported outside the A–C total.",
+                            )
+                        )
+                        st.success(
+                            f"Added {factor.material_name[:50]} "
+                            f"({factor.declared_unit}, A1–A3 {factor.gwp_by_module['A1A3']:.3g} kgCO2e)."
+                        )
+                        st.rerun()
+                    except (Ec3NotConfigured, Ec3RequestError) as exc:
+                        st.error(str(exc))
+                    except Exception as exc:
+                        st.error(f"Could not load EC3 dataset: {exc}")
+
     frame = line_items_to_frame(project.line_items)
     edited = st.data_editor(
         frame,
@@ -430,10 +522,32 @@ def render_inventory(project: Project) -> Project:
         column_config={
             "id": st.column_config.TextColumn("id", disabled=True),
             "category": st.column_config.SelectboxColumn("category", options=ELEMENT_CATEGORIES),
+            "thickness_m": st.column_config.NumberColumn(
+                "thickness_m",
+                help="Metres. With density, turns an m² quantity into mass for A4.",
+                format="%.4f",
+            ),
+            "mass_per_area_kg_m2": st.column_config.NumberColumn(
+                "kg/m²",
+                help="If set on an m² row, this mass is used instead of thickness × density.",
+                format="%.2f",
+            ),
             "transport_mode": st.column_config.SelectboxColumn(
                 "transport_mode", options=list(TRANSPORT_FACTORS_KGCO2E_PER_TONNE_KM.keys())
             ),
-            "source_type": st.column_config.SelectboxColumn("source_type", options=["generic", "epd", "override", "openlca"]),
+            "source_type": st.column_config.SelectboxColumn(
+                "source_type", options=["generic", "epd", "override", "openlca"]
+            ),
+            "factor_record_id": st.column_config.TextColumn("factor_record_id", disabled=True),
+            "module_d": st.column_config.NumberColumn(
+                "module D (not in total)",
+                disabled=True,
+                help="Beyond the system boundary. Not added to the A–C total.",
+                format="%.4f",
+            ),
+            "valid_until": st.column_config.TextColumn("valid_until", disabled=True),
+            "validity_basis": st.column_config.TextColumn("validity_basis", disabled=True),
+            "factor_notes": st.column_config.TextColumn("factor_notes", disabled=True),
         },
     )
     project.line_items = frame_to_line_items(edited)
@@ -448,6 +562,10 @@ def render_results(project: Project):
     col2.metric("Intensity", f"{result.intensity_kgco2e_m2:,.1f} kg CO2e/m2")
     col3.metric("Embodied", f"{result.embodied_gwp:,.0f} kg CO2e")
     col4.metric("Operational B6", f"{result.operational_gwp:,.0f} kg CO2e")
+    st.caption("The total is A–C plus B6. Module D is not included.")
+
+    render_validity_notices(project)
+    st.markdown(f"**{module_d_statement(result)}**")
 
     if result.warnings:
         with st.expander("Warnings and assumptions", expanded=True):
@@ -493,6 +611,37 @@ def render_compare() -> None:
     delta = result_b.total_gwp - result_a.total_gwp
     pct = (delta / result_a.total_gwp * 100.0) if result_a.total_gwp else 0.0
     st.metric("Delta, B minus A", f"{delta:,.0f} kg CO2e", f"{pct:,.1f}%")
+    st.caption("This delta uses the A–C + B6 total. Module D is not part of it.")
+    render_validity_notices(st.session_state.projects[option_a])
+    if option_b != option_a:
+        render_validity_notices(st.session_state.projects[option_b])
+
+    st.markdown("**Beyond the system boundary**")
+    st.caption(module_d_statement(result_a))
+    st.caption(module_d_statement(result_b))
+
+    def _d_cell(result):
+        if not result.module_d_declared_rows:
+            return "not declared"
+        return result.module_d_gwp
+
+    if result_a.module_d_declared_rows and result_b.module_d_declared_rows:
+        d_delta = (result_b.module_d_gwp or 0.0) - (result_a.module_d_gwp or 0.0)
+    else:
+        d_delta = "n/a"
+    st.dataframe(
+        pd.DataFrame(
+            [
+                {
+                    "item": "Module D (beyond the system boundary)",
+                    option_a: _d_cell(result_a),
+                    option_b: _d_cell(result_b),
+                    "delta": d_delta,
+                }
+            ]
+        ),
+        use_container_width=True,
+    )
 
     rows = []
     for module in MODULES:

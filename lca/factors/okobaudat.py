@@ -148,6 +148,8 @@ def parse_process(detail: Dict[str, Any], record_id: str, base_url: str = DEFAUL
 
     # --- GWP per module ---
     gwp = {"A1A3": 0.0, "A4": 0.0, "A5": 0.0, "B6": 0.0, "C1": 0.0, "C2": 0.0, "C3": 0.0, "C4": 0.0}
+    # Module D is kept off gwp so it cannot enter the A–C total. None = not declared.
+    module_d: Optional[float] = None
     results = (detail.get("LCIAResults", {}) or {}).get("LCIAResult", []) or []
     gwp_result = _pick_gwp_result(results)
     indicator_label = ""
@@ -168,7 +170,9 @@ def parse_process(detail: Dict[str, Any], record_id: str, base_url: str = DEFAUL
                 a123_parts[m] = value
             elif m in ("C1", "C2", "C3", "C4"):
                 gwp[m] += value
-            # A4/A5/B6/B*/D intentionally ignored (engine derives or out of scope)
+            elif m == "D":
+                module_d = value if module_d is None else module_d + value
+            # A4/A5/B6/B* intentionally ignored (the engine derives them).
         if gwp["A1A3"] == 0.0 and a123_parts:
             gwp["A1A3"] = sum(a123_parts.values())
 
@@ -179,12 +183,19 @@ def parse_process(detail: Dict[str, Any], record_id: str, base_url: str = DEFAUL
     # The reference year is kept as a fallback for datasets that omit expiry,
     # flagged in `notes` so it is never mistaken for a real validity date.
     time_block = (pi.get("time", {}) or {})
-    valid_until = str(time_block.get("dataSetValidUntil", "") or "")
+    raw_until = str(time_block.get("dataSetValidUntil", "") or "")
+    raw_year = str(time_block.get("referenceYear", "") or "")
     validity_note = ""
-    if not valid_until:
-        valid_until = str(time_block.get("referenceYear", "") or "")
-        if valid_until:
-            validity_note = " No dataSetValidUntil in source; valid_until shows the reference year instead."
+    validity_basis = ""
+    if raw_until:
+        valid_until = raw_until
+        validity_basis = "dataSetValidUntil"
+    elif raw_year:
+        valid_until = raw_year
+        validity_basis = "referenceYear"
+        validity_note = " No dataSetValidUntil in source; valid_until shows the reference year instead."
+    else:
+        valid_until = ""
 
     citation = (
         f"ÖKOBAUDAT EPD: {material_name or record_id} (UUID {record_id}). "
@@ -203,7 +214,13 @@ def parse_process(detail: Dict[str, Any], record_id: str, base_url: str = DEFAUL
         valid_until=valid_until,
         citation=citation,
         data_quality="epd",
-        notes="A1-A3 and C1-C4 taken from EPD; A4/A5/B6 derived by the engine." + validity_note,
+        notes=(
+            "A1-A3 and C1-C4 taken from EPD; A4/A5/B6 derived by the engine. "
+            "Module D, when declared, is stored separately and is not part of the A–C total."
+            + validity_note
+        ),
+        module_d=module_d,
+        validity_basis=validity_basis,
     )
     # stash density for the UI to use as a default (optional, non-model attr)
     fs.__dict__["density_kg_per_m3_hint"] = density_kg_per_m3

@@ -1,3 +1,9 @@
+"""Shared search/get interface for emission-factor sources.
+
+The generic seeds, the ÖKOBAUDAT adapter, and the optional EC3/openEPD adapter
+all implement `FactorAdapter`.
+"""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod

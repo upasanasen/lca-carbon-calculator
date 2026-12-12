@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from .models import EMBODIED_MODULES, MODULES, LineItem, Project, ProjectResult, ResultRow, module_dict
+from .validity import assess_line_items
 
 
 TRANSPORT_FACTORS_KGCO2E_PER_TONNE_KM = {
@@ -42,11 +43,45 @@ def normalize_unit(unit: Optional[str]) -> str:
     return (unit or "").strip().lower().replace(" ", " ")
 
 
+def _positive(value: Optional[float]) -> bool:
+    return value is not None and value > 0
+
+
+def area_mass_kg(
+    quantity_m2: float,
+    thickness_m: Optional[float] = None,
+    density_kg_per_m3: Optional[float] = None,
+    mass_per_area_kg_m2: Optional[float] = None,
+) -> Optional[float]:
+    """Mass of an area quantity. Explicit kg/m² wins over thickness × density."""
+    if not quantity_m2 or quantity_m2 <= 0:
+        return None
+    if _positive(mass_per_area_kg_m2):
+        return float(quantity_m2) * float(mass_per_area_kg_m2)
+    if _positive(thickness_m) and _positive(density_kg_per_m3):
+        return float(quantity_m2) * float(thickness_m) * float(density_kg_per_m3)
+    return None
+
+
+def area_mass_note(
+    thickness_m: Optional[float],
+    density_kg_per_m3: Optional[float],
+    mass_per_area_kg_m2: Optional[float],
+) -> List[str]:
+    if _positive(mass_per_area_kg_m2) and _positive(thickness_m) and _positive(density_kg_per_m3):
+        return [
+            "Mass per area was used to derive mass; thickness and density were also set and were not used."
+        ]
+    return []
+
+
 def convert_quantity(
     quantity: float,
     from_unit: str,
     declared_unit: str,
     density_kg_per_m3: Optional[float] = None,
+    thickness_m: Optional[float] = None,
+    mass_per_area_kg_m2: Optional[float] = None,
 ) -> Tuple[Optional[float], List[str]]:
     warnings: List[str] = []
     source = normalize_unit(from_unit)
@@ -91,6 +126,15 @@ def convert_quantity(
     if source in COUNT_UNITS and target in COUNT_UNITS:
         return float(quantity), warnings
 
+    if source in AREA_UNITS and target in MASS_UNITS_TO_KG:
+        mass = area_mass_kg(quantity, thickness_m, density_kg_per_m3, mass_per_area_kg_m2)
+        if mass is None:
+            return None, [
+                "Mass per area (kg/m²), or thickness (m) together with density, "
+                "is required to convert area to mass."
+            ]
+        return mass / MASS_UNITS_TO_KG[target], warnings
+
     return None, [f"Cannot convert from {from_unit} to {declared_unit} without more data."]
 
 
@@ -103,12 +147,24 @@ def estimate_mass_kg(item: LineItem, declared_quantity: Optional[float]) -> Tupl
         return item.quantity * MASS_UNITS_TO_KG[source], warnings
     if item.quantity and source in VOLUME_UNITS_TO_M3 and item.density_kg_per_m3:
         return item.quantity * VOLUME_UNITS_TO_M3[source] * item.density_kg_per_m3, warnings
+    if item.quantity and item.quantity > 0 and source in AREA_UNITS:
+        mass = area_mass_kg(
+            item.quantity, item.thickness_m, item.density_kg_per_m3, item.mass_per_area_kg_m2
+        )
+        if mass is not None:
+            warnings.extend(
+                area_mass_note(item.thickness_m, item.density_kg_per_m3, item.mass_per_area_kg_m2)
+            )
+            return mass, warnings
     if declared_quantity and declared in MASS_UNITS_TO_KG:
         return declared_quantity * MASS_UNITS_TO_KG[declared], warnings
     if declared_quantity and declared in VOLUME_UNITS_TO_M3 and item.density_kg_per_m3:
         return declared_quantity * VOLUME_UNITS_TO_M3[declared] * item.density_kg_per_m3, warnings
 
-    warnings.append("A4 transport could not be calculated because mass is unknown.")
+    warnings.append(
+        "A4 transport could not be calculated because mass is unknown. "
+        "For an area quantity, set mass per area (kg/m²) or thickness (m) and density."
+    )
     return None, warnings
 
 
@@ -120,6 +176,8 @@ def calculate_line_item(item: LineItem, project: Project) -> ResultRow:
         item.unit,
         item.factor.declared_unit,
         item.density_kg_per_m3,
+        thickness_m=item.thickness_m,
+        mass_per_area_kg_m2=item.mass_per_area_kg_m2,
     )
     warnings.extend(conversion_warnings)
 
@@ -146,6 +204,11 @@ def calculate_line_item(item: LineItem, project: Project) -> ResultRow:
         wastage_rate = item.wastage_rate if item.wastage_rate is not None else 0.0
         module_gwps["A5"] = module_gwps["A1A3"] * max(wastage_rate, 0.0)
 
+    # Module D is scaled for reporting only. It is not added to total_gwp.
+    module_d_gwp = None
+    if not excluded and item.factor.module_d is not None and declared_quantity is not None:
+        module_d_gwp = declared_quantity * float(item.factor.module_d)
+
     total = sum(module_gwps.values())
     return ResultRow(
         line_item_id=item.id,
@@ -164,6 +227,7 @@ def calculate_line_item(item: LineItem, project: Project) -> ResultRow:
         total_gwp=total,
         warnings=warnings,
         excluded=excluded,
+        module_d_gwp=module_d_gwp,
     )
 
 
@@ -200,6 +264,8 @@ def calculate_project(project: Project) -> ProjectResult:
     data_quality_summary: Dict[str, int] = {}
     warnings: List[str] = []
     a4_omitted: List[str] = []
+    module_d_sum = 0.0
+    module_d_rows = 0
 
     for row in rows:
         if row.excluded:
@@ -209,6 +275,9 @@ def calculate_project(project: Project) -> ProjectResult:
             a4_omitted.append(row.material_name)
         for module in MODULES:
             module_totals[module] += row.module_gwps.get(module, 0.0)
+        if row.module_d_gwp is not None:
+            module_d_sum += row.module_d_gwp
+            module_d_rows += 1
         element_totals[row.element_name] = element_totals.get(row.element_name, 0.0) + row.total_gwp
         category_totals[row.category] = category_totals.get(row.category, 0.0) + row.total_gwp
         data_quality_summary[row.source_type] = data_quality_summary.get(row.source_type, 0) + 1
@@ -226,8 +295,9 @@ def calculate_project(project: Project) -> ProjectResult:
         shown = ", ".join(a4_omitted[:5]) + (", …" if len(a4_omitted) > 5 else "")
         warnings.append(
             f"A4 transport omitted for {len(a4_omitted)} of {included} included rows "
-            f"because mass is unknown ({shown}). Add a density to each to include "
-            "their transport; the A4 total is understated until then."
+            f"because mass is unknown ({shown}). For a volume, add a density; for an area, "
+            f"add a thickness (m) and a density, or a mass per area (kg/m²). "
+            f"The A4 total is understated until then."
         )
 
     b6, b6_warnings = calculate_b6(project)
@@ -238,6 +308,7 @@ def calculate_project(project: Project) -> ProjectResult:
     operational = module_totals["B6"]
     total = embodied + operational
     intensity = total / project.gross_floor_area_m2 if project.gross_floor_area_m2 > 0 else 0.0
+    validity = assess_line_items(project.line_items)
 
     return ProjectResult(
         project_id=project.id,
@@ -254,4 +325,9 @@ def calculate_project(project: Project) -> ProjectResult:
         warnings=warnings,
         a4_omitted_rows=len(a4_omitted),
         a4_omitted_materials=a4_omitted,
+        module_d_gwp=module_d_sum if module_d_rows else None,
+        module_d_declared_rows=module_d_rows,
+        expired_epd_warnings=validity.expired,
+        reference_year_notes=validity.reference_year_notes,
+        unreadable_validity_notes=validity.unreadable_notes,
     )
