@@ -1,100 +1,76 @@
 # Deploying the LCA Carbon Calculator
 
-Goal: a live, shareable URL on **Streamlit Community Cloud** (free), from this
-**public GitHub repository**.
+Goal: a public URL on **Streamlit Community Cloud** (free) while this GitHub
+repository **stays private**. Do not change the repository's visibility.
 
-The code is already on GitHub. You do not need to create a new repository or
-re-initialise git. `setup-git.sh` is retired: it used to delete `.git`, and
-running it now only prints a warning and exits. Do not use it.
+Community Cloud can deploy a private repo once Streamlit is allowed to read it.
+Viewers of the app do not need access to the code.
 
-Steps and button labels below were checked against Streamlit's docs in June 2026.
-The UI changes occasionally — if a label differs, follow the on-screen prompts.
+`setup-git.sh` is retired. It used to delete `.git`. Running it now only prints
+a warning and exits. Do not use it.
 
----
-
-## Stage 1 — Confirm the GitHub repo
-
-This project already lives in the public repository. Clone it the usual way
-if you do not have a copy:
-
-```bash
-git clone https://github.com/upasanasen/lca-carbon-calculator.git
-cd lca-carbon-calculator
-```
-
-Deploy from the `main` branch after the changes you want are merged. Do not
-run a script that removes `.git`.
-
-> Public is already how this repo is published, which is what the free
-> Streamlit tier expects. (A private repo also works, but you must authorise
-> Streamlit to access private repos when connecting GitHub.)
+Button labels below follow Streamlit's deploy docs (docs.streamlit.io, 2026).
+If a label differs, follow the on-screen prompts.
 
 ---
 
-## Stage 2 — Deploy on Streamlit Community Cloud
+## Deploy settings
 
-1. Go to **https://share.streamlit.io** and sign in with your **GitHub** account.
-2. When prompted, **authorise / connect GitHub** so Streamlit can read your repos
-   and auto-update the app when you push.
-3. Click **"Create app"** (upper-right).
-4. Choose **"deploy a public app from GitHub"** and fill in:
-   - **Repository:** `upasanasen/lca-carbon-calculator`
-   - **Branch:** `main`
-   - **Main file path:** `app.py`
-5. (Optional) Set a memorable **App URL** subdomain, for example
-   `lca-carbon-calculator.streamlit.app`. Pick the subdomain yourself.
-   Do not copy a URL into the README until the deploy has succeeded and the
-   address is real.
-6. Click **Deploy**. The first build installs `requirements.txt`.
+Type these into the form at **https://share.streamlit.io**:
 
-You will get a public `…streamlit.app` link. Put that link, and the Streamlit
-badge, in the **Live demo** section of `README.md`. The placeholder there is
-deliberately not a real URL.
+| Field | Value |
+|---|---|
+| Repository | `upasanasen/lca-carbon-calculator` |
+| Branch | `main` (after the deploy-readiness pull request is merged) |
+| Main file path | `app.py` |
+| Python version | **3.12** (Advanced settings). This is Community Cloud's documented default. |
+
+`runtime.txt` in the repo root also says `python-3.12`. Community Cloud's own
+docs set the version in **Advanced settings**, not from that file. Pick **3.12**
+in the form so the two agree.
+
+Leave **Secrets** empty. The app runs with no API key. EC3 stays off and shows
+a short note. Add `EC3_API_KEY` later only if you want live EC3 search.
+
+The optional App URL subdomain is yours to choose. Do not write a
+`streamlit.app` address into the README until the deploy has succeeded.
+The placeholder is the HTML comment `<!-- DEMO_URL -->`.
+
+---
+
+## Steps
+
+1. Merge the deploy-readiness pull request into `main` first, if it is not
+   already there. The form deploys the branch you name.
+2. Go to **https://share.streamlit.io** and sign in with GitHub.
+3. Authorise Streamlit to read this **private** repository. Do not make the
+   repository public.
+4. Click **Create app**. If asked whether you already have an app, choose
+   **Yup, I have an app**.
+5. Enter the repository, branch, and main file path from the table above.
+6. Open **Advanced settings**, set **Python version** to **3.12**, and leave
+   Secrets blank. Save.
+7. Click **Deploy**. The first build installs the pinned `requirements.txt`.
+
+When the app is up, replace the `<!-- DEMO_URL -->` block in `README.md` with
+the real link.
 
 ---
 
 ## What to expect once live
 
-- **ÖKOBAUDAT search works** — the app makes outbound HTTPS calls to the public
-  soda4LCA API; no key needed.
-- **The openLCA tab will show "not found"** — that's expected. openLCA is a
-  local-only desktop integration; it does not run on a server.
-- **EC3 is off until you add a key.** The app runs without one. To enable EC3,
-  open the app's **Settings → Secrets** and set:
-
-  ```toml
-  EC3_API_KEY = "your-key-from-https://buildingtransparency.org/ec3/manage-apps/keys"
-  ```
-
-  `OPENEPD_API_TOKEN` is accepted as well. Do not commit the key. Without it,
-  generic seeds and ÖKOBAUDAT remain the fallback.
-- **Generic seed factors are indicative only** — fine for a demo; the UI labels
-  them, and the README explains it.
-- **B6 stays 0** until someone types a grid factor or applies a preset. The
-  worked example does not turn B6 on.
+- The first screen is the **1,000 m² office** example (concrete frame and a CLT
+  option). Results are visible without typing. Factors are the generic seeds.
+- **B6 stays 0** until someone applies a grid preset or types a factor.
+- **ÖKOBAUDAT search works** over HTTPS. No key.
+- **EC3 shows a short note** and does not error when no key is set.
+- **openLCA reports not found.** That connector is local-only.
 
 ## Updating the live app
 
-Every push to `main` redeploys automatically:
-
-```bash
-git add -A
-git commit -m "..."
-git push
-```
-
-## Quick troubleshooting
-
-- **App won't start / ModuleNotFoundError** → confirm `requirements.txt` is at the
-  repo root (it is) and `Main file path` is exactly `app.py`.
-- **ÖKOBAUDAT errors in the live app** → usually a transient API/network issue;
-  the app falls back to generic/manual factors and shows a message. Retry.
-- **EC3 errors** → the key is missing, rejected, or rate-limited. The rest of
-  the app still runs. Check the secret name and the EC3 account's API access.
-- **Want it private** → keep the repo private and, when connecting GitHub to
-  Streamlit, grant access to private repositories.
+A push to `main` redeploys. Dependency changes can take a few minutes to install.
 
 ## Sources
-- Deploy your app on Community Cloud — https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy
-- Connect your GitHub account — https://docs.streamlit.io/deploy/streamlit-community-cloud/get-started/connect-your-github-account
-- EC3 API access — https://docs.buildingtransparency.org/ec3/api-and-integrations
+
+- Deploy your app — https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy
+- Python version — https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/upgrade-python

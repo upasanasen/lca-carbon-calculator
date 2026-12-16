@@ -18,8 +18,17 @@ class AppFlowTests(unittest.TestCase):
         at = AppTest.from_file(APP_PATH, default_timeout=90)
         at.run()
         self.assertEqual(at.exception, [])
-        self.assertEqual(at.session_state["current_project_name"], "Option A")
-        self.assertEqual(at.session_state["projects"]["Option A"].grid_emission_factor_kgco2e_kwh, 0.0)
+        self.assertEqual(at.session_state["current_project_name"], "Worked example A - concrete office")
+        self.assertEqual(
+            at.session_state["projects"]["Worked example A - concrete office"].gross_floor_area_m2,
+            1000,
+        )
+        self.assertEqual(
+            at.session_state["projects"]["Worked example A - concrete office"].grid_emission_factor_kgco2e_kwh,
+            0.0,
+        )
+        self.assertTrue(any("Upasana Sen" in block.value for block in at.markdown))
+        self.assertTrue(any("Load example project" == button.label for button in at.sidebar.button))
 
         at.sidebar.button(key="load_worked_example").click().run()
         self.assertEqual(at.exception, [])
