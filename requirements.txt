@@ -1,6 +1,6 @@
-streamlit>=1.50
-pandas>=2.0
-plotly>=5.0
-requests>=2.31
-# Tests use the stdlib `unittest` (no extra dependency). For `pytest -q`,
-# install pytest separately: pip install pytest
+# Pinned for Streamlit Community Cloud on Python 3.12.
+# Select Python 3.12 in the deploy form's Advanced settings.
+streamlit==1.68.0
+pandas==3.1.2
+plotly==7.2.0
+requests==2.34.2

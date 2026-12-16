@@ -44,41 +44,13 @@ def okobaudat_adapter() -> OkobaudatAdapter:
     return OkobaudatAdapter()
 
 
-def blank_option(name: str) -> Project:
-    adapter = generic_adapter()
-    factor = adapter.get("generic-concrete-c30")
-    defaults = adapter.defaults_for("generic-concrete-c30")
-    return Project(
-        name=name,
-        building_type="Office",
-        gross_floor_area_m2=1000,
-        study_period_years=60,
-        location="Unspecified",
-        energy_intensity_kwh_m2yr=0.0,
-        grid_emission_factor_kgco2e_kwh=0.0,
-        line_items=[
-            LineItem(
-                element_name="Frame",
-                category="Superstructure / frame",
-                material_name=factor.material_name,
-                quantity=100000,
-                unit="kg",
-                density_kg_per_m3=defaults["density_kg_per_m3"],
-                transport_distance_km=50,
-                transport_mode="road",
-                wastage_rate=defaults["wastage_rate"],
-                factor=factor,
-                notes="Starter example. Replace with project quantities.",
-            )
-        ],
-    )
-
-
 def init_state() -> None:
     if "projects" not in st.session_state:
-        st.session_state.projects = {"Option A": blank_option("Option A")}
-    if "current_project_name" not in st.session_state:
-        st.session_state.current_project_name = "Option A"
+        # Recruiters land on a finished comparison, not an empty sheet.
+        # B6 stays 0; generic seeds are labelled indicative in the example notes.
+        st.session_state.projects = worked_example_projects()
+    if "current_project_name" not in st.session_state or st.session_state.current_project_name not in st.session_state.projects:
+        st.session_state.current_project_name = next(iter(st.session_state.projects))
 
 
 def current_project() -> Project:
@@ -202,14 +174,14 @@ def sidebar() -> None:
         st.session_state.current_project_name = copy.name
         st.rerun()
 
-    if st.sidebar.button("Load worked example", key="load_worked_example"):
+    if st.sidebar.button("Load example project", key="load_worked_example"):
         loaded = worked_example_projects()
         st.session_state.projects = loaded
         st.session_state.current_project_name = next(iter(loaded))
         _stage_grid_widgets(loaded[st.session_state.current_project_name])
         st.rerun()
     st.sidebar.caption(
-        "Loads a small office (concrete frame and a CLT alternative) on indicative generic seeds. "
+        "Reloads the 1,000 m² office (concrete frame and a CLT alternative) on indicative generic seeds. "
         "Replaces the options open in this session. B6 stays 0 until you apply a grid preset."
     )
 
@@ -697,15 +669,34 @@ def render_openlca() -> None:
         st.info("No openLCA database folder was detected in ~/openLCA-data-1.4. Import or create a database in openLCA, then this app can connect through the bundled IPC server.")
 
 
+def render_intro() -> None:
+    st.title("LCA Carbon Calculator")
+    st.markdown(
+        """
+**Early-stage whole-life carbon screening for buildings**, built by **Upasana Sen**.
+
+Enter element quantities and see global warming potential (kg CO₂e) by **EN 15978**
+module. The whole-life total covers **A1–A3** (product), **A4** (transport to site),
+**A5** (wastage), **B6** (operational energy), and **C1–C4** (end of life).
+**Module D** is shown separately, beyond the system boundary, and is not added to that total.
+
+This session opens on a **1,000 m² office** (concrete frame, plus a CLT alternative in Compare).
+The factors are the bundled generic seeds: indicative only, not verified EPDs.
+**B6 stays 0** until you type a grid factor or apply a dated preset.
+ÖKOBAUDAT needs the internet and no key. EC3 is optional and stays off without an API key.
+This is a screening tool, not a certified EN 15978 assessment.
+        """
+    )
+
+
 def main() -> None:
     init_state()
     sidebar()
-    st.title("LCA Carbon Calculator")
-    st.caption("Early-stage whole-life carbon screening by EN 15978 modules.")
+    render_intro()
 
     project = current_project()
-    setup_tab, inventory_tab, results_tab, compare_tab, export_tab, openlca_tab = st.tabs(
-        ["Setup", "Inventory", "Results", "Compare", "Export", "openLCA"]
+    results_tab, compare_tab, inventory_tab, setup_tab, export_tab, openlca_tab = st.tabs(
+        ["Results", "Compare", "Inventory", "Setup", "Export", "openLCA"]
     )
     with setup_tab:
         project = render_setup(project)
