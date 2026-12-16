@@ -32,9 +32,7 @@ in the form so the two agree.
 Leave **Secrets** empty. The app runs with no API key. EC3 stays off and shows
 a short note. Add `EC3_API_KEY` later only if you want live EC3 search.
 
-The optional App URL subdomain is yours to choose. Do not write a
-`streamlit.app` address into the README until the deploy has succeeded.
-The placeholder is the HTML comment `<!-- DEMO_URL -->`.
+The live app is [https://lca-carbon-calculator-ech4xvcsphxbkubd4qynee.streamlit.app/](https://lca-carbon-calculator-ech4xvcsphxbkubd4qynee.streamlit.app/). That address is also in the README.
 
 ---
 
@@ -52,8 +50,7 @@ The placeholder is the HTML comment `<!-- DEMO_URL -->`.
    Secrets blank. Save.
 7. Click **Deploy**. The first build installs the pinned `requirements.txt`.
 
-When the app is up, replace the `<!-- DEMO_URL -->` block in `README.md` with
-the real link.
+The README already links to the live app.
 
 ---
 
