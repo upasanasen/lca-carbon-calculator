@@ -6,11 +6,13 @@ Built by **[Upasana Sen](https://github.com/upasanasen)**.
 
 ## Live demo
 
-<!-- DEMO_URL -->
-The public app link is not in this repository yet. After the app is deployed on Streamlit Community Cloud, replace this paragraph with that `streamlit.app` URL. Do not guess one.
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://lca-carbon-calculator-ech4xvcsphxbkubd4qynee.streamlit.app/)
 
-The repository stays private. The hosted app is the link to share.
-<!-- /DEMO_URL -->
+**[Open the live app](https://lca-carbon-calculator-ech4xvcsphxbkubd4qynee.streamlit.app/)**
+
+If the app has been idle, the first visit may show a "wake up" button and take about a minute to load.
+
+The repository stays private. The hosted app is the public link.
 
 ## The problem
 
