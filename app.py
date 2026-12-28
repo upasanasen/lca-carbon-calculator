@@ -22,7 +22,7 @@ from lca.reporting import module_d_statement
 from lca.validity import assess_line_items
 
 
-st.set_page_config(page_title="LCA Carbon Calculator", layout="wide")
+st.set_page_config(page_title="FOOTE — Footprint Operations, Outputs & Total Emissions Calculator", layout="wide")
 
 ELEMENT_CATEGORIES = [
     "Substructure",
@@ -670,7 +670,7 @@ def render_openlca() -> None:
 
 
 def render_intro() -> None:
-    st.title("LCA Carbon Calculator")
+    st.title("FOOTE — Footprint Operations, Outputs & Total Emissions Calculator")
     st.markdown(
         """
 **Early-stage whole-life carbon screening for buildings**, built by **Upasana Sen**.

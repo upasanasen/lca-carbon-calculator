@@ -1,4 +1,4 @@
-# LCA Carbon Calculator
+# FOOTE — Footprint Operations, Outputs & Total Emissions Calculator
 
 Early-stage whole-life carbon screening for buildings, in the browser.
 
